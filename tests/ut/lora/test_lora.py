@@ -564,9 +564,14 @@ def _has_importable_real_torch_npu() -> bool:
     return result.returncode == 0
 
 
-@pytest.mark.parametrize("module_name", _LORA_MODULES)
-def test_lora_modules_import_without_preloading_ops_cpu_stub(module_name: str) -> None:
-    """CPU-stubbed fresh-process import must not cycle through vllm_ascend.ops."""
+def test_lora_modules_import_without_preloading_ops_cpu_stub() -> None:
+    """CPU-stubbed fresh-process import must not cycle through vllm_ascend.ops.
+
+    All five modules share one fresh interpreter: each standalone import must
+    not pull in vllm_ascend.ops, even after earlier LoRA modules already
+    imported. Importing them sequentially in a single subprocess turns five
+    torch/vllm cold starts into one.
+    """
     code = """
         import importlib, importlib.util, sys, types
 
@@ -575,28 +580,33 @@ def test_lora_modules_import_without_preloading_ops_cpu_stub(module_name: str) -
         stub.__path__ = []
         sys.modules["torch_npu"] = stub
 
-        assert "vllm_ascend.ops" not in sys.modules
-        importlib.import_module(sys.argv[1])
-        assert "vllm_ascend.ops" not in sys.modules
+        for module_name in sys.argv[1:]:
+            print(f"importing {module_name}", flush=True)
+            assert "vllm_ascend.ops" not in sys.modules
+            importlib.import_module(module_name)
+            assert "vllm_ascend.ops" not in sys.modules
     """
-    result = _run_fresh_python(code, module_name)
-    assert result.returncode == 0, f"Failed importing {module_name} with CPU stub:\n{result.stderr}"
+    result = _run_fresh_python(code, *_LORA_MODULES)
+    msg = f"Failed importing LoRA modules with CPU stub:\n{result.stdout}\n{result.stderr}"
+    assert result.returncode == 0, msg
 
 
-@pytest.mark.parametrize("module_name", _LORA_MODULES)
-def test_lora_modules_import_without_preloading_ops_real_torch_npu(module_name: str) -> None:
+def test_lora_modules_import_without_preloading_ops_real_torch_npu() -> None:
     """Real-torch_npu fresh-process import must not cycle through vllm_ascend.ops."""
     if not _has_importable_real_torch_npu():
         pytest.skip("real torch_npu runtime is unavailable")
     code = """
         import importlib, sys
 
-        assert "vllm_ascend.ops" not in sys.modules
-        importlib.import_module(sys.argv[1])
-        assert "vllm_ascend.ops" not in sys.modules
+        for module_name in sys.argv[1:]:
+            print(f"importing {module_name}", flush=True)
+            assert "vllm_ascend.ops" not in sys.modules
+            importlib.import_module(module_name)
+            assert "vllm_ascend.ops" not in sys.modules
     """
-    result = _run_fresh_python(code, module_name)
-    assert result.returncode == 0, f"Failed importing {module_name} with real torch_npu:\n{result.stderr}"
+    result = _run_fresh_python(code, *_LORA_MODULES)
+    msg = f"Failed importing LoRA modules with real torch_npu:\n{result.stdout}\n{result.stderr}"
+    assert result.returncode == 0, msg
 
 
 def test_lora_deferred_imports_usable_after_standalone_import_and_ops_init() -> None:
