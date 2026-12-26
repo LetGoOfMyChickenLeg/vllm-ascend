@@ -14,6 +14,7 @@
 # This file is a part of the vllm-ascend project.
 
 from types import SimpleNamespace
+from typing import Any
 from unittest.mock import Mock, patch
 
 import pytest
@@ -114,25 +115,31 @@ def test_sgmv_wrappers_drop_unused_batch_metadata() -> None:
 
 
 @pytest.mark.parametrize(
-    ("fc_capturing", "extra_ctx_capturing", "stream_capturing", "expected"),
+    ("fc_kwargs", "extra_ctx_capturing", "stream_capturing", "expected"),
     [
-        # V1 ForwardContext exposes `.capturing`; its value decides without any fallback.
-        (True, None, False, True),
-        (False, False, False, False),
-        # V2 ForwardContext has no `.capturing` attribute; `_lora_is_capturing()` must not
-        # short-circuit on AttributeError before checking `_EXTRA_CTX` and stream capture.
-        (None, True, False, True),
-        (None, False, True, True),
-        (None, None, False, False),
+        # Model Runner V1: ForwardContext exposes `.capturing`; its value decides
+        # without any fallback.
+        ({"capturing": True}, None, False, True),
+        ({"capturing": False}, False, False, False),
+        # Model Runner V2: ForwardContext has no `.capturing` attribute; the check
+        # must not short-circuit on AttributeError before consulting `_EXTRA_CTX`
+        # and stream capture.
+        ({}, True, False, True),
+        ({}, False, True, True),
+        ({}, None, False, False),
+        # Each row describes one ForwardContext shape. A future Model Runner only
+        # needs another row; e.g. V3 may carry extra attributes without affecting
+        # the fallback verdict below.
+        ({"capture_stream": True}, None, False, False),
     ],
 )
 def test_lora_is_capturing_falls_back_in_order(
-    fc_capturing: bool | None,
+    fc_kwargs: dict[str, Any],
     extra_ctx_capturing: bool | None,
     stream_capturing: bool,
     expected: bool,
 ) -> None:
-    fc = SimpleNamespace(capturing=fc_capturing) if fc_capturing is not None else SimpleNamespace(additional_kwargs={})
+    fc = SimpleNamespace(**fc_kwargs)
     fake_npu = SimpleNamespace(is_current_stream_capturing=lambda: stream_capturing)
     with (
         patch.object(lora_ops, "is_forward_context_available", return_value=True),
